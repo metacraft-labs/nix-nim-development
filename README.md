@@ -109,7 +109,15 @@ to build and force-rebuild all three behavior checks on x86_64-linux, retaining
 both logs and requiring Nix's complete output comparison. Use `--system` for a
 different local platform, such as `aarch64-darwin`, or `--check` to select a
 focused check. A successful
-ordinary build alone does not establish byte reproducibility.
+ordinary build alone does not establish byte reproducibility. On a host shared
+by several checkouts, each of those builds waits for a
+[RunQuota](https://github.com/metacraft-labs/runquota) lease of one or two
+slots and runs with `--cores` lowered to the grant, so the build and the
+rebuild may run at different widths, which the byte comparison must survive
+(`scripts/runquota-bridge.sh`; `RQ=` turns it off, and where `runquota` is not
+installed the builds run with `--cores 2` as before).
+`tests/test_runquota_bridge.sh [--mutate]` checks that against a private
+`runquotad`; it needs `runquota` and `runquotad` on `PATH`.
 
 On Linux, `tests/check_ownership_memory.sh` additionally requires real Valgrind.
 Set `WRAPPED_NIM` to the combined package compiler, `FIRST_FIX_NIM` to its

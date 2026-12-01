@@ -11,6 +11,19 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = ["nim-ownership", "nim-symbol-owner", "nim-artifact-retention"]
+# The most cores a build asks for.
+CORES = 2
+# Each build and rebuild runs under its own RunQuota lease when the host has
+# RunQuota, and unchanged where it does not (RQ= turns the bridge off). The
+# lease is 1 to CORES slots (`--width 1:2`), so it is admitted on a budget of
+# one CPU too, and the nix adapter lowers `--cores` to the grant: each build
+# runs with --cores 1 or 2, and the build and the rebuild may differ. That
+# does not weaken the comparison. --cores reaches a builder only as
+# NIX_BUILD_CORES, its parallelism; the --rebuild comparison is there to show
+# that the output bytes do not depend on such conditions, so a rebuild at a
+# different width only tests that harder. See scripts/runquota-bridge.sh and
+# tests/test_runquota_bridge.sh.
+RQ_BRIDGE = [str(ROOT / "scripts" / "runquota-bridge.sh"), "run", "--width", f"1:{CORES}", "--"]
 
 
 def verify(check, system, output):
@@ -27,8 +40,8 @@ def verify(check, system, output):
         raise RuntimeError("Nix did not return a derivation identity: " + derivation)
     (output / f"{check}-derivation.txt").write_text(derivation + "\n")
     command = [
-        "nix", "build", derivation + "^*", "--no-link", "--print-out-paths",
-        "--max-jobs", "1", "--cores", "2", "--builders", "", "-L",
+        *RQ_BRIDGE, "nix", "build", derivation + "^*", "--no-link", "--print-out-paths",
+        "--max-jobs", "1", "--cores", str(CORES), "--builders", "", "-L",
     ]
     for phase, extra in [("build", []), ("rebuild", ["--rebuild", "--keep-failed"])]:
         if phase == "rebuild":
