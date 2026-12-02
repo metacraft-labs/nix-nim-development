@@ -18,11 +18,12 @@
 # checks twice each (long, and the unit under test is WHICH commands reach the bridge and WITH WHAT
 # ARGUMENTS, not what nix does). The shim answers `eval` with a derivation path and `path-info` with
 # a directory holding the retention census the script reads; for `build` it records argv and
-# RUNQUOTA_RUN_WIDTH, then starts one `sleep $STUB_SLEEP` per slot nix would use (max-jobs x cores) and
-# holds them all together for 0.25 s after the last has started, then ends them. STUB_SLEEP is
-# unique to this run (derived from its pid), so sampling /proc by exact command line counts this
-# run's slots only, even when another copy of a test of this shape runs on the same host. Not
-# exercised: real nix, and Nix's --rebuild comparison itself.
+# RUNQUOTA_RUN_WIDTH, then starts one `sleep $STUB_SLEEP` per slot nix would use (max-jobs x cores)
+# and holds them all together until every one is running and the /proc sampler has made a full pass
+# after that (at least 0.25 s), then ends them. STUB_SLEEP is unique to this run (derived from its
+# pid), so sampling /proc by exact command line counts this run's slots only, even when another copy
+# of a test of this shape runs on the same host. Not exercised: real nix, and Nix's --rebuild
+# comparison itself.
 #
 # TIMING. Nothing here depends on how the host schedules the test: a build holds all its slots
 # together until the /proc sampler has made a full pass that began after they were up, and the
@@ -55,9 +56,12 @@ MUTATE=0
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 BUDGET=3
 # The RQ= and --mutate controls must exceed the budget by construction, not by timing: an
-# unbounded build here is --cores 2, and their first RV_MIN=2 builds rendezvous (see the stub),
-# so they hold 4 slots at once.
-[ $((2 * 2)) -gt "$BUDGET" ] || { echo "test_runquota_bridge: 2 builds x 2 slots must exceed BUDGET" >&2; exit 2; }
+# unbounded build here is --cores CORES, and their first RV_MIN=2 builds rendezvous (see the stub),
+# so they hold 2 x CORES slots at once.
+# CORES is read from the script under test, so a change of its width cannot silently weaken them.
+CORES="$(sed -n 's/^CORES = \([0-9][0-9]*\)$/\1/p' "$REPO_ROOT/tests/check_artifact_reproducibility.py")"
+[ -n "$CORES" ] || { echo "test_runquota_bridge: no CORES = N in check_artifact_reproducibility.py" >&2; exit 2; }
+[ $((2 * CORES)) -gt "$BUDGET" ] || { echo "test_runquota_bridge: 2 builds x $CORES slots must exceed BUDGET" >&2; exit 2; }
 SESSIONS=6
 PASS=0; FAILED=0
 pass() { PASS=$((PASS + 1)); echo "  ok   $1"; }
@@ -75,18 +79,32 @@ PY="$(command -v python3)" || die "python3 is required"
 # A Unix socket path is limited to ~100 bytes: keep the scratch directory under a short parent.
 S="$(mktemp -d "/tmp/rqd.XXXXXX")" || die "mktemp failed"
 DAEMON_PID=""; DAEMON1_PID=""
+# stop_daemon PID SOCKET: stop a daemon this script started, and only if the pid still names its
+# socket: TERM, up to 5 s for it to exit (a zombie has exited; it is this script's child), then KILL.
+stop_daemon() {
+  local pid="$1" sock="$2" st
+  [ -n "$pid" ] || return 0
+  ps -o args= -p "$pid" 2>/dev/null | grep -q -- "--socket $sock" || return 0
+  kill "$pid" 2>/dev/null
+  for _ in $(seq 50); do
+    st="$(ps -o stat= -p "$pid" 2>/dev/null)"
+    case "$st" in ''|Z*) return 0 ;; esac
+    sleep 0.1
+  done
+  kill -9 "$pid" 2>/dev/null
+}
 cleanup() {
-  if [ -n "$DAEMON1_PID" ] && ps -o args= -p "$DAEMON1_PID" 2>/dev/null | grep -q -- "--socket $S/rq1.sock"; then
-    kill "$DAEMON1_PID" 2>/dev/null
-  fi
+  # Daemons are stopped on every exit, RQB_KEEP included: RQB_KEEP keeps the files, never a process.
+  # (A kept run once left its daemon running for hours after its directory had been deleted.)
+  stop_daemon "$DAEMON_PID" "$S/rq.sock"
+  stop_daemon "$DAEMON1_PID" "$S/rq1.sock"
   [ -n "${RQB_KEEP:-}" ] && { echo "kept $S" >&2; return; }
-  # Stop only the daemon this script started, and only if the pid still names it.
-  if [ -n "$DAEMON_PID" ] && ps -o args= -p "$DAEMON_PID" 2>/dev/null | grep -q -- "--socket $S/rq.sock"; then
-    kill "$DAEMON_PID" 2>/dev/null
-  fi
   rm -rf "$S"
 }
 trap cleanup EXIT
+# A signal ends the script through `exit`, so the EXIT trap (cleanup) runs then too.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # --- the tree under test: a scratch copy of the real runner (or of the mutated one) --------------
 TREE="$S/tree"
@@ -151,9 +169,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 t0="$(date +%s.%N)"
-# Hold the slots TOGETHER: start them all, keep them for 0.25 s after the last one started, then
-# end them. Separate fixed-length sleeps overlapped only by luck: on a saturated host the second
-# slot of a build could start after the first had ended, and a run read a peak of 1.
+# Hold the slots TOGETHER: start them all, keep them until every one is running and the sampler
+# has made a full pass after that (at least 0.25 s), then end them. Separate fixed-length sleeps
+# overlapped only by luck: on a saturated host the second slot of a build could start after the
+# first had ended, and a run read a peak of 1.
 slots=()
 trap 'kill "${slots[@]}" 2>/dev/null' EXIT   # a stub that is killed leaves no slot behind
 for _ in $(seq $((jobs * cores))); do sleep "$STUB_SLEEP" & slots+=($!); done
@@ -188,6 +207,7 @@ if [ -n "$c0" ]; then
 fi
 kill "${slots[@]}" 2>/dev/null
 wait "${slots[@]}" 2>/dev/null || true
+slots=()   # reaped: the EXIT trap must not signal pids that may have been reused
 # One write per line, as for the log: when this build held its slots, for the failure dump.
 printf '%s %s W=%s slots=%s%s\n' "$t0" "$(date +%s.%N)" "${RUNQUOTA_RUN_WIDTH:-unset}" "$((jobs * cores))" "${rv:+ rendezvous=$rv}" >>"$NIX_STUB_TIMELINE"
 echo "$NIX_STUB_OUT"
@@ -234,7 +254,7 @@ check() {
 dump_timeline() {
   echo "  diagnosis: builds (start end width slots), then sessions, seconds from the first session start"
   local t0; t0="$(sort -k4 -n "$S/sessions.$1" | awk 'NR == 1 { print $4 }')"
-  sort -n "$NIX_STUB_TIMELINE" | awk -v t="$t0" '{ printf "    build %.3f %.3f %s %s\n", $1 - t, $2 - t, $3, $4 }'
+  sort -n "$NIX_STUB_TIMELINE" | awk -v t="$t0" '{ printf "    build %.3f %.3f %s %s %s\n", $1 - t, $2 - t, $3, $4, $5 }'
   sort -k4 -n "$S/sessions.$1" | awk -v t="$t0" '{ printf "    session %s %s %.3f %s\n", $2, $3, $4 - t, $5 }'
 }
 
