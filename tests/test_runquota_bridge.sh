@@ -24,6 +24,12 @@
 # run's slots only, even when another copy of a test of this shape runs on the same host. Not
 # exercised: real nix, and Nix's --rebuild comparison itself.
 #
+# TIMING. Nothing here depends on how the host schedules the test: a build holds all its slots
+# together until the /proc sampler has made a full pass that began after they were up, and the
+# sessions start only after the sampler's first pass. In the RQ= and --mutate controls the first two
+# builds also wait for each other, holding their slots, so the controls exceed the budget by
+# construction.
+#
 # WHAT IT ASSERTS
 #   1. static: every list in tests/*.py that holds the words "nix", "build" (parsed with Python's
 #      ast, so a list split over lines counts) starts with *RQ_BRIDGE, and the lease is 1:CORES;
@@ -48,6 +54,10 @@ MUTATE=0
 [ "${1:-}" = "--mutate" ] && MUTATE=1
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 BUDGET=3
+# The RQ= and --mutate controls must exceed the budget by construction, not by timing: an
+# unbounded build here is --cores 2, and their first RV_MIN=2 builds rendezvous (see the stub),
+# so they hold 4 slots at once.
+[ $((2 * 2)) -gt "$BUDGET" ] || { echo "test_runquota_bridge: 2 builds x 2 slots must exceed BUDGET" >&2; exit 2; }
 SESSIONS=6
 PASS=0; FAILED=0
 pass() { PASS=$((PASS + 1)); echo "  ok   $1"; }
@@ -141,11 +151,31 @@ t0="$(date +%s.%N)"
 # slot of a build could start after the first had ended, and a run read a peak of 1.
 slots=()
 for _ in $(seq $((jobs * cores))); do sleep "$STUB_SLEEP" & slots+=($!); done
+# Rendezvous, in the RQ= and --mutate controls only (RV_DIR is set there, never in the bridged run):
+# the first RV_MIN builds wait for each other while holding their slots, so the controls see
+# RV_MIN unbounded builds at once by construction, not by luck. Bounded at 60 s; a timeout is
+# recorded in the timeline and the control then fails on its own measurement.
+rv=""
+if [ -n "${RV_DIR:-}" ] && [ ! -e "$RV_DIR/met" ]; then
+  : >"$RV_DIR/present.$$"; rv=timeout
+  for _ in $(seq 600); do
+    [ -e "$RV_DIR/met" ] && { rv=met; break; }
+    n=0; for f in "$RV_DIR"/present.*; do [ -e "$f" ] && n=$((n + 1)); done
+    [ "$n" -ge "${RV_MIN:-2}" ] && { : >"$RV_DIR/met"; rv=met; break; }
+    sleep 0.1
+  done
+fi
+# Keep holding until the sampler (when one is running) has made a full pass that began after the
+# slots were all up, so it sees them however the host schedules it. Bounded at 30 s.
+c0=""; [ -n "${SAMPLER_PASSES:-}" ] && [ -e "$SAMPLER_PASSES" ] && c0="$(cat "$SAMPLER_PASSES" 2>/dev/null)"
 sleep 0.25
+if [ -n "$c0" ]; then
+  for _ in $(seq 300); do c="$(cat "$SAMPLER_PASSES" 2>/dev/null)"; [ "${c:-0}" -ge $((c0 + 2)) ] && break; sleep 0.1; done
+fi
 kill "${slots[@]}" 2>/dev/null
 wait "${slots[@]}" 2>/dev/null || true
 # One write per line, as for the log: when this build held its slots, for the failure dump.
-printf '%s %s W=%s slots=%s\n' "$t0" "$(date +%s.%N)" "${RUNQUOTA_RUN_WIDTH:-unset}" "$((jobs * cores))" >>"$NIX_STUB_TIMELINE"
+printf '%s %s W=%s slots=%s%s\n' "$t0" "$(date +%s.%N)" "${RUNQUOTA_RUN_WIDTH:-unset}" "$((jobs * cores))" "${rv:+ rendezvous=$rv}" >>"$NIX_STUB_TIMELINE"
 echo "$NIX_STUB_OUT"
 EOF2
 chmod +x "$S/bin/nix"
@@ -154,7 +184,8 @@ unset RUNQUOTA_RUN_WIDTH RQ NIX_STUB_FAIL
 
 cat >"$S/sample.py" <<'EOF2'
 import os, sys, time
-stop, out, dur, ready = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+stop, out, dur, ready, passes_file = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+passes = 0
 want = b'sleep\x00' + dur.encode() + b'\x00'
 peak = 0
 while not os.path.exists(stop):
@@ -168,6 +199,10 @@ while not os.path.exists(stop):
             except OSError:
                 pass
     peak = max(peak, n)
+    passes += 1
+    with open(passes_file + '.tmp', 'w') as f:
+        f.write(str(passes))
+    os.replace(passes_file + '.tmp', passes_file)  # a reader never sees half a number
     if not os.path.exists(ready):
         open(ready, 'w').close()  # one full pass done: the caller may start the sessions
     time.sleep(0.005)
@@ -191,15 +226,16 @@ dump_timeline() {
 
 measure_peak() {
   local label="$1" pids=() sp i p
-  rm -f "$S/stop" "$S/peak.$label" "$S/ready.$label"; : >"$NIX_STUB_LOG"; : >"$NIX_STUB_TIMELINE"; : >"$S/sessions.$label"
-  python3 -I "$S/sample.py" "$S/stop" "$S/peak.$label" "$STUB_SLEEP" "$S/ready.$label" & sp=$!
+  rm -rf "$S/stop" "$S/peak.$label" "$S/ready.$label" "$S/passes.$label" "$S/rv.$label"; : >"$NIX_STUB_LOG"; : >"$NIX_STUB_TIMELINE"; : >"$S/sessions.$label"
+  python3 -I "$S/sample.py" "$S/stop" "$S/peak.$label" "$STUB_SLEEP" "$S/ready.$label" "$S/passes.$label" & sp=$!
   # Start the sessions only after the sampler has made one full pass over /proc. A sampler that
   # starts late misses the builds and reports a low peak, which passes the budget check without
   # measuring anything (measured: with its start delayed 2.3 s, the peak read 0).
   for _ in $(seq 1200); do [ -e "$S/ready.$label" ] && break; sleep 0.05; done
   [ -e "$S/ready.$label" ] || die "the /proc sampler did not complete a pass within 60 s"
+  mkdir -p "$S/rv.$label"
   for i in $(seq "$SESSIONS"); do
-    ( echo "session $i start $(date +%s.%N)" >>"$S/sessions.$label"; check "$S/o.$label.$i" >"$S/session.$label.$i.out" 2>&1; rc=$?; echo "session $i end $(date +%s.%N) rc=$rc" >>"$S/sessions.$label"; exit "$rc" ) & pids+=($!)
+    ( export SAMPLER_PASSES="$S/passes.$label"; [ "$label" = on ] || export RV_DIR="$S/rv.$label" RV_MIN=2; echo "session $i start $(date +%s.%N)" >>"$S/sessions.$label"; check "$S/o.$label.$i" >"$S/session.$label.$i.out" 2>&1; rc=$?; echo "session $i end $(date +%s.%N) rc=$rc" >>"$S/sessions.$label"; exit "$rc" ) & pids+=($!)
   done
   for p in "${pids[@]}"; do wait "$p"; done
   : >"$S/stop"; wait "$sp"
