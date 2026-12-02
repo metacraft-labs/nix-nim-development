@@ -18,10 +18,11 @@
 # checks twice each (long, and the unit under test is WHICH commands reach the bridge and WITH WHAT
 # ARGUMENTS, not what nix does). The shim answers `eval` with a derivation path and `path-info` with
 # a directory holding the retention census the script reads; for `build` it records argv and
-# RUNQUOTA_RUN_WIDTH, then starts one `sleep $STUB_SLEEP` per slot nix would use (max-jobs x cores)
-# and waits. STUB_SLEEP is unique to this run (derived from its pid), so sampling /proc by exact
-# command line counts this run's slots only, even when another copy of a test of this shape runs on
-# the same host. Not exercised: real nix, and Nix's --rebuild comparison itself.
+# RUNQUOTA_RUN_WIDTH, then starts one `sleep $STUB_SLEEP` per slot nix would use (max-jobs x cores) and
+# holds them all together for 0.25 s after the last has started, then ends them. STUB_SLEEP is
+# unique to this run (derived from its pid), so sampling /proc by exact command line counts this
+# run's slots only, even when another copy of a test of this shape runs on the same host. Not
+# exercised: real nix, and Nix's --rebuild comparison itself.
 #
 # WHAT IT ASSERTS
 #   1. static: every list in tests/*.py that holds the words "nix", "build" (parsed with Python's
@@ -92,23 +93,21 @@ fi
 
 # --- private daemon ------------------------------------------------------------------------------
 export RUNQUOTA_SOCKET="$S/rq.sock" RUNQUOTA_ENDPOINT_SCOPE=private
-# The daemon subtracts the host's background CPU demand (from its busy share) from the budget and
-# stops widening under CPU pressure. On a loaded shared host both vary from run to run and can leave
-# room for a single slot only, which fails the "more than one slot" check for reasons that have
-# nothing to do with the bridge (seen once in 13 runs on a fully busy 32-CPU host). Both are read
-# from files held at zero instead, as runquota's own admission tests do; the bound under test is
-# the budget, which is unchanged.
-printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' >"$S/psi"
-printf '0\n' >"$S/host-busy"
+# Isolate the private daemon from this host's configuration. Without --host-config it reads
+# /etc/runquota/runquotad.toml where one exists, and settings there (predictive admission into the
+# tails of running leases, an admission order, a starvation bound) would make what this test
+# measures depend on the host it runs on. The file names only the default it relies on.
+printf '[admission]\npredictive = "off"\n' >"$S/host.toml"
 runquotad --socket "$S/rq.sock" --cpu-milli $((BUDGET * 1000)) --memory-bytes 17179869184 \
-  --no-write-stats --cpu-pressure-file "$S/psi" --host-cpu-busy-file "$S/host-busy" --estimate-db "$S/est.db" --observation-db "$S/obs.db" --log-file "$S/rqd.log" \
+  --no-write-stats --host-config "$S/host.toml" --estimate-db "$S/est.db" --observation-db "$S/obs.db" --log-file "$S/rqd.log" \
   >"$S/rqd.out" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 100); do runquota status >/dev/null 2>&1 && break; sleep 0.1; done
 runquota status >/dev/null 2>&1 || die "the private runquotad did not answer: $(tail -3 "$S/rqd.log" "$S/rqd.out" 2>/dev/null)"
 
 # --- the nix stub --------------------------------------------------------------------------------
-STUB_SLEEP="0.25$(printf '%07d' "$$")"; export STUB_SLEEP
+# A slot's command line: a long sleep the stub ends itself, unique to this run (see the header).
+STUB_SLEEP="59.$(printf '%07d' "$$")"; export STUB_SLEEP
 mkdir -p "$S/bin"
 DRV="/nix/store/00000000000000000000000000000000-check.drv"
 mkdir -p "$S/out"
@@ -136,17 +135,26 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-for _ in $(seq $((jobs * cores))); do sleep "$STUB_SLEEP" & done
-wait
+t0="$(date +%s.%N)"
+# Hold the slots TOGETHER: start them all, keep them for 0.25 s after the last one started, then
+# end them. Separate fixed-length sleeps overlapped only by luck: on a saturated host the second
+# slot of a build could start after the first had ended, and a run read a peak of 1.
+slots=()
+for _ in $(seq $((jobs * cores))); do sleep "$STUB_SLEEP" & slots+=($!); done
+sleep 0.25
+kill "${slots[@]}" 2>/dev/null
+wait "${slots[@]}" 2>/dev/null || true
+# One write per line, as for the log: when this build held its slots, for the failure dump.
+printf '%s %s W=%s slots=%s\n' "$t0" "$(date +%s.%N)" "${RUNQUOTA_RUN_WIDTH:-unset}" "$((jobs * cores))" >>"$NIX_STUB_TIMELINE"
 echo "$NIX_STUB_OUT"
 EOF2
 chmod +x "$S/bin/nix"
-export PATH="$S/bin:$PATH" NIX_STUB_LOG="$S/stub.log"
+export PATH="$S/bin:$PATH" NIX_STUB_LOG="$S/stub.log" NIX_STUB_TIMELINE="$S/timeline"
 unset RUNQUOTA_RUN_WIDTH RQ NIX_STUB_FAIL
 
 cat >"$S/sample.py" <<'EOF2'
 import os, sys, time
-stop, out, dur = sys.argv[1], sys.argv[2], sys.argv[3]
+stop, out, dur, ready = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 want = b'sleep\x00' + dur.encode() + b'\x00'
 peak = 0
 while not os.path.exists(stop):
@@ -160,6 +168,8 @@ while not os.path.exists(stop):
             except OSError:
                 pass
     peak = max(peak, n)
+    if not os.path.exists(ready):
+        open(ready, 'w').close()  # one full pass done: the caller may start the sessions
     time.sleep(0.005)
 open(out, 'w').write(str(peak))
 EOF2
@@ -170,12 +180,26 @@ check() {
 }
 
 # measure_peak <label>: SESSIONS sessions at once; print the peak slots in use.
+# dump_timeline <label>: when each stub build held its slots and when each session ran, relative to
+# the first session's start; printed when the "more than one slot" check fails, to diagnose it.
+dump_timeline() {
+  echo "  diagnosis: builds (start end width slots), then sessions, seconds from the first session start"
+  local t0; t0="$(sort -k4 -n "$S/sessions.$1" | awk 'NR == 1 { print $4 }')"
+  sort -n "$NIX_STUB_TIMELINE" | awk -v t="$t0" '{ printf "    build %.3f %.3f %s %s\n", $1 - t, $2 - t, $3, $4 }'
+  sort -k4 -n "$S/sessions.$1" | awk -v t="$t0" '{ printf "    session %s %s %.3f %s\n", $2, $3, $4 - t, $5 }'
+}
+
 measure_peak() {
   local label="$1" pids=() sp i p
-  rm -f "$S/stop" "$S/peak.$label"; : >"$NIX_STUB_LOG"
-  python3 -I "$S/sample.py" "$S/stop" "$S/peak.$label" "$STUB_SLEEP" & sp=$!
+  rm -f "$S/stop" "$S/peak.$label" "$S/ready.$label"; : >"$NIX_STUB_LOG"; : >"$NIX_STUB_TIMELINE"; : >"$S/sessions.$label"
+  python3 -I "$S/sample.py" "$S/stop" "$S/peak.$label" "$STUB_SLEEP" "$S/ready.$label" & sp=$!
+  # Start the sessions only after the sampler has made one full pass over /proc. A sampler that
+  # starts late misses the builds and reports a low peak, which passes the budget check without
+  # measuring anything (measured: with its start delayed 2.3 s, the peak read 0).
+  for _ in $(seq 1200); do [ -e "$S/ready.$label" ] && break; sleep 0.05; done
+  [ -e "$S/ready.$label" ] || die "the /proc sampler did not complete a pass within 60 s"
   for i in $(seq "$SESSIONS"); do
-    check "$S/o.$label.$i" >"$S/session.$label.$i.out" 2>&1 & pids+=($!)
+    ( echo "session $i start $(date +%s.%N)" >>"$S/sessions.$label"; check "$S/o.$label.$i" >"$S/session.$label.$i.out" 2>&1; rc=$?; echo "session $i end $(date +%s.%N) rc=$rc" >>"$S/sessions.$label"; exit "$rc" ) & pids+=($!)
   done
   for p in "${pids[@]}"; do wait "$p"; done
   : >"$S/stop"; wait "$sp"
@@ -230,6 +254,7 @@ peak="$(measure_peak on)"
 cp "$NIX_STUB_LOG" "$S/stub.on.log"   # kept for RQB_KEEP=1 diagnosis
 assert_le "the peak slots in use never exceed the budget" "$BUDGET" "$peak"
 assert_ge "more than one slot was in use at some instant (the bound is not met by running nothing)" 2 "$peak"
+[ "$peak" -ge 2 ] || dump_timeline on
 assert_eq "every session ran its build and rebuild" "$((SESSIONS * 2))" "$(grep -c '^nix-build ' "$NIX_STUB_LOG")"
 assert_eq "every session passed" "$SESSIONS" "$(cat "$S"/session.on.*.out | grep -c '^PASS complete Nix output comparison')"
 bad="$(grep '^nix-build ' "$NIX_STUB_LOG" | grep -v -E '^nix-build W=([12]) .*\[--cores\] \[\1\]' || true)"
@@ -237,7 +262,7 @@ assert_eq "every build ran at --cores equal to its grant of 1 or 2" "" "$bad"
 
 echo "== 3b. a budget of one cpu =="
 runquotad --socket "$S/rq1.sock" --cpu-milli 1000 --memory-bytes 17179869184 \
-  --no-write-stats --cpu-pressure-file "$S/psi" --host-cpu-busy-file "$S/host-busy" --estimate-db "$S/est1.db" --observation-db "$S/obs1.db" --log-file "$S/rqd1.log" \
+  --no-write-stats --host-config "$S/host.toml" --estimate-db "$S/est1.db" --observation-db "$S/obs1.db" --log-file "$S/rqd1.log" \
   >"$S/rqd1.out" 2>&1 &
 DAEMON1_PID=$!
 for _ in $(seq 100); do RUNQUOTA_SOCKET="$S/rq1.sock" runquota status >/dev/null 2>&1 && break; sleep 0.1; done
