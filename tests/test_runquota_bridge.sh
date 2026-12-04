@@ -46,8 +46,8 @@
 #   6. NEGATIVE CONTROL (--mutate): the bridge is deleted from a copy of the script and the same
 #      measurement must then exceed the budget. Prints "MUTATION KILLED" when it does.
 #
-# Needs runquota and runquotad on PATH. Like check_artifact_reproducibility.py itself, it is run by
-# hand (README "Tests"), not by CI.
+# Needs runquota and runquotad on PATH; the dev shell (`nix develop`) provides them. CI runs it, and
+# --mutate after it, in that shell (the runquota-bridge job of .github/workflows/ci.yml).
 # Usage: tests/test_runquota_bridge.sh [--mutate]
 set -uo pipefail
 

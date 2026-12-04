@@ -3,6 +3,10 @@
 
   inputs = {
     nixos-modules.url = "github:metacraft-labs/devops-modules";
+    # The org's single Reprobuild pin (pins/reprobuild.json); see `runquota`
+    # below. No follows into nixos-modules: the locked devops-modules revision
+    # has no such input.
+    metacraft-github-actions.url = "github:metacraft-labs/metacraft-github-actions/dev";
 
     nixpkgs.follows = "nixos-modules/nixpkgs";
     flake-parts.follows = "nixos-modules/flake-parts";
@@ -58,6 +62,16 @@
               self.overlays.default
             ];
           };
+          # RunQuota for tests/test_runquota_bridge.sh, which needs `runquota` and
+          # `runquotad` on PATH. It is the RunQuota that the org's single
+          # Reprobuild pin locks: metacraft-github-actions `pins/reprobuild.json`,
+          # which devops-modules also reads for its `packages.runquota`. The pin is
+          # read here directly because this flake's locked devops-modules predates
+          # that export, and relocking devops-modules moves nixpkgs from 25.11 to
+          # 26.05. getFlake stays pure: the pin's flakeRef names a rev and narHash.
+          runquota =
+            (builtins.getFlake inputs.metacraft-github-actions.pins.reprobuild.flakeRef)
+            .inputs.runquota-src.packages.${system}.default;
         in
         {
           packages = overlayedPkgs.metacraft-labs;
@@ -122,7 +136,10 @@
                       '';
                 };
 
-          devShells.default = import ./shell.nix { pkgs = overlayedPkgs; };
+          devShells.default = import ./shell.nix {
+            pkgs = overlayedPkgs;
+            inherit runquota;
+          };
         };
     };
 }

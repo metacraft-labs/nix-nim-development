@@ -25,6 +25,46 @@ jobs:
     uses: metacraft-labs/devops-modules/.github/workflows/reusable-lint.yml@dev
     secrets:
       NIX_GITHUB_TOKEN: ${{ secrets.NIX_GITHUB_TOKEN }}
+  # tests/test_runquota_bridge.sh proves that the reproducibility builds of
+  # tests/check_artifact_reproducibility.py each take a RunQuota lease and run
+  # at the granted --cores, so concurrent sessions stay within a private
+  # daemon's CPU budget. A build that lost its bridge still passes, so only
+  # this test notices. It runs in the dev shell, which provides runquota and
+  # runquotad; the test exits 2 without them, and that fails the job.
+  runquota-bridge:
+    # The bound stops a hung run from holding a self-hosted runner for the
+    # 6-hour default.
+    timeout-minutes: 20
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Nix
+        uses: metacraft-labs/devops-modules/.github/setup-nix@dev
+        with:
+          push-to-cache: false
+          trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
+          substituters: ${{ vars.SUBSTITUTERS }}
+          nix-github-token: ${{ secrets.NIX_GITHUB_TOKEN || secrets.GH_READ_METACRAFT_PRIVATE_REPOS || github.token }}
+          # vars.SUBSTITUTERS is the private Attic cache: without a token Nix
+          # reads it anonymously, gets 401, and builds from source.
+          attic-token: ${{ secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN }}
+
+      # `-i` clears the runner's environment, so the tools come from the dev
+      # shell alone and a runquota installed on the host cannot hide one the
+      # shell lacks. `-i` applies only inside the shell: `nix develop` itself
+      # still reads the nix.conf setup-nix wrote under HOME, and keeping HOME
+      # lets what runs in the shell find the same user configuration.
+      - name: Test the RunQuota bridge
+        run: nix develop -i -k HOME -k USER -k TERM -c tests/test_runquota_bridge.sh
+
+      # Negative control: the bridge is deleted from a copy of the script, and
+      # the same measurement must then exceed the budget. It exits 0 only when
+      # it does ("MUTATION KILLED"), which shows the test above can fail.
+      - name: Negative control (bridge removed must exceed the budget)
+        if: always()
+        run: nix develop -i -k HOME -k USER -k TERM -c tests/test_runquota_bridge.sh --mutate
+
   ci:
     uses: metacraft-labs/devops-modules/.github/workflows/reusable-flake-checks-ci-matrix.yml@dev
     secrets:

@@ -117,7 +117,9 @@ rebuild may run at different widths, which the byte comparison must survive
 (`scripts/runquota-bridge.sh`; `RQ=` turns it off, and where `runquota` is not
 installed the builds run with `--cores 2` as before).
 `tests/test_runquota_bridge.sh [--mutate]` checks that against a private
-`runquotad`; it needs `runquota` and `runquotad` on `PATH`.
+`runquotad`; it needs `runquota` and `runquotad` on `PATH`, which the dev shell
+(`nix develop`) provides. CI runs it and its `--mutate` negative control in
+that shell.
 
 On Linux, `tests/check_ownership_memory.sh` additionally requires real Valgrind.
 Set `WRAPPED_NIM` to the combined package compiler, `FIRST_FIX_NIM` to its
