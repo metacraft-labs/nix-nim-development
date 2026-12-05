@@ -73,6 +73,37 @@ backends. An isolated library mutation returning the input symbol must fail
 the unchanged ownership assertion on both backends. Its output retains all
 compiler logs plus source, patch, library and binary provenance.
 
+## Rebuilding `nim c -r` when an import search path moves
+
+`nim c -r` skips the build when its build record says nothing changed. Stock
+2.2.4 compares the command line, the config file names and the hashes of the
+files the last build read. A `--path` that `config.nims` computes from an
+environment variable (`switch("path", getEnv("DEP_SRC"))`, the usual way a dev
+shell hands a Nix store path to a project) changes none of these when the
+variable names a different directory: the config file is byte-identical and
+the previously imported files still exist unchanged. The old binary runs.
+Hashing the imported files cannot catch this, because the check never
+re-resolves the imports; only the search paths say that the same import would
+now resolve elsewhere.
+
+The fourth patch, `record-import-search-paths.patch` (compiler only), records the
+search paths in the build record and rebuilds when they differ. Explicit paths
+keep their order, because the first match wins. Nimble package paths are
+compared as a sorted set, because the compiler moves each hit to the front
+while compiling. A record written by a compiler without the patch lacks the
+new field, so the first `nim c -r` after upgrading prints `Warning: JSON
+processing failed for: <record>` and rebuilds once; later runs read the new
+record. Neither the 2.2 line nor nim-lang/Nim devel records
+the search paths; the patch is original to this package.
+
+Run `nix build .#checks.x86_64-linux.nim-search-paths` (or the host system).
+It builds a project whose `config.nims` takes its dependency directory from an
+environment variable, then switches the variable between two directories that
+hold different versions of the same module. Both the wrapper and the unwrapped
+compiler must run the matching version after every switch, record the new
+directory, and still reuse the build when nothing changed. The same wrapper
+over the compiler without this patch must keep running the stale binary.
+
 `python3 tests/check_ci_package_inventory.py` evaluates the actual Linux and
 Darwin package/check catalogs and rejects missing package checks, including its
 real removed-checks negative control. All exported package builds, including
@@ -105,7 +136,7 @@ its logs name it.
 `nim-artifact-retention` exercises metadata corruption and containment refusals,
 byte preservation, and real C runtime / JS compiler output with the packaged
 compiler. Run `python3 tests/check_artifact_reproducibility.py --output /tmp/nim-check-comparison`
-to build and force-rebuild all three behavior checks on x86_64-linux, retaining
+to build and force-rebuild all four behavior checks on x86_64-linux, retaining
 both logs and requiring Nix's complete output comparison. Use `--system` for a
 different local platform, such as `aarch64-darwin`, or `--check` to select a
 focused check. A successful

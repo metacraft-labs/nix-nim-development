@@ -115,6 +115,10 @@
                     inherit (overlayedPkgs.metacraft-labs) nim nim-unwrapped;
                     baseline = pkgs.nim2;
                   };
+                  nim-search-paths = overlayedPkgs.callPackage ./packages/nim/check-search-paths.nix {
+                    inherit (overlayedPkgs.metacraft-labs) nim nim-unwrapped;
+                    baseline = pkgs.nim2;
+                  };
                   nim-artifact-retention =
                     pkgs.runCommand "nim-artifact-retention-check"
                       {

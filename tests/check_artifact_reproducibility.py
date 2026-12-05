@@ -10,7 +10,7 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECKS = ["nim-ownership", "nim-symbol-owner", "nim-artifact-retention"]
+CHECKS = ["nim-ownership", "nim-symbol-owner", "nim-search-paths", "nim-artifact-retention"]
 # The most cores a build asks for.
 CORES = 2
 # Each build and rebuild runs under its own RunQuota lease when the host has
