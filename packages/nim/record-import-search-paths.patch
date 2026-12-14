@@ -1,0 +1,62 @@
+diff --git a/compiler/extccomp.nim b/compiler/extccomp.nim
+index 4bae400..4c8b3fc 100644
+--- a/compiler/extccomp.nim
++++ b/compiler/extccomp.nim
+@@ -14,7 +14,7 @@
+ 
+ import ropes, platform, condsyms, options, msgs, lineinfos, pathutils, modulepaths
+ 
+-import std/[os, osproc, streams, sequtils, times, strtabs, json, jsonutils, sugar, parseutils]
++import std/[os, osproc, streams, sequtils, times, strtabs, json, jsonutils, sugar, parseutils, algorithm]
+ 
+ import std / strutils except addf
+ 
+@@ -1009,7 +1009,7 @@ proc jsonBuildInstructionsFile*(conf: ConfigRef): AbsoluteFile =
+   # works out of the box with `hashMainCompilationParams`.
+   result = getNimcacheDir(conf) / conf.outFile.changeFileExt("json")
+ 
+-const cacheVersion = "D20240927T193831" # update when `BuildCache` spec changes
++const cacheVersion = "D20251203T000000" # update when `BuildCache` spec changes
+ type BuildCache = object
+   cacheVersion: string
+   outputFile: string
+@@ -1026,6 +1026,21 @@ type BuildCache = object
+   cmdline: string
+   depfiles: seq[(string, string)]
+   nimexe: string
++  searchPaths: seq[string]
++
++proc searchPathsKey(conf: ConfigRef): seq[string] =
++  ## The import search paths that decide which file an import resolves to.
++  ## `depfiles` records only the files the previous resolution chose; their
++  ## hashes stay valid when a `--path` (for example one that `config.nims`
++  ## computes from an environment variable) now names a different directory,
++  ## so the paths themselves must be part of the up-to-date check.
++  ## `searchPaths` are kept in order: the first match wins. `lazyPaths`
++  ## (nimble packages) are sorted because `rawFindFile2` moves each hit to the
++  ## front during compilation, so their order at write time is not the
++  ## configured order seen by `changeDetectedViaJsonBuildInstructions`.
++  result = conf.searchPaths.mapIt(it.string)
++  result.add "--"  # separates the ordered paths from the lazy ones
++  result.add sorted(conf.lazyPaths.mapIt(it.string))
+ 
+ proc writeJsonBuildInstructions*(conf: ConfigRef; deps: StringTableRef) =
+   var linkFiles = collect(for it in conf.externalToLink:
+@@ -1057,6 +1072,7 @@ proc writeJsonBuildInstructions*(conf: ConfigRef; deps: StringTableRef) =
+           bcache.depfiles.add (path, $secureHashFile(path))
+ 
+     bcache.nimexe = hashNimExe()
++    bcache.searchPaths = searchPathsKey(conf)
+     if fileExists(bcache.outputFile):
+       bcache.outputLastModificationTime = $getLastModificationTime(bcache.outputFile)
+   conf.jsonBuildFile = conf.jsonBuildInstructionsFile
+@@ -1074,7 +1090,8 @@ proc changeDetectedViaJsonBuildInstructions*(conf: ConfigRef; jsonFile: Absolute
+      bcache.configFiles != conf.configFiles.mapIt(it.string) or
+      bcache.cacheVersion != cacheVersion or bcache.outputFile != conf.absOutFile.string or
+      bcache.cmdline != conf.commandLine or bcache.nimexe != hashNimExe() or
+-     bcache.projectIsCmd != conf.projectIsCmd or conf.cmdInput != bcache.cmdInput: return true
++     bcache.projectIsCmd != conf.projectIsCmd or conf.cmdInput != bcache.cmdInput or
++     bcache.searchPaths != searchPathsKey(conf): return true
+   if bcache.stdinInput or conf.projectIsStdin: return true
+     # xxx optimize by returning false if stdin input was the same
+   for (file, hash) in bcache.depfiles:

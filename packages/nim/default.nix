@@ -9,9 +9,12 @@ let
   constructorFix = referentFix.overrideAttrs (old: {
     patches = old.patches ++ [ ./consume-owning-constructor-fields.patch ];
   });
+  symbolOwnerFix = constructorFix.overrideAttrs (old: {
+    patches = old.patches ++ [ ./supported-symbol-owner.patch ];
+  });
 in
-constructorFix.overrideAttrs (old: {
-  patches = old.patches ++ [ ./supported-symbol-owner.patch ];
+symbolOwnerFix.overrideAttrs (old: {
+  patches = old.patches ++ [ ./record-import-search-paths.patch ];
   passthru = (old.passthru or { }) // {
     ownershipFix = {
       ownerCommit = "5267deca91eb58a7aac3ebcae056688e292b180b";
@@ -24,6 +27,13 @@ constructorFix.overrideAttrs (old: {
       ownerCommit = "05c9a809bed098833590573c113bce8656e1785d";
       patch = ./supported-symbol-owner.patch;
       beforeAccessor = constructorFix;
+    };
+    # Original to this package: neither the 2.2 line nor nim-lang/Nim devel
+    # (checked at 045377bc4c) records the search paths in the build record.
+    searchPaths = {
+      ownerCommit = null;
+      patch = ./record-import-search-paths.patch;
+      beforeFix = symbolOwnerFix;
     };
   };
 })
