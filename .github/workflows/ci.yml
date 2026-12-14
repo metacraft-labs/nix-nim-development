@@ -32,9 +32,12 @@ jobs:
   # this test notices. It runs in the dev shell, which provides runquota and
   # runquotad; the test exits 2 without them, and that fails the job.
   runquota-bridge:
-    # The bound stops a hung run from holding a self-hosted runner for the
-    # 6-hour default.
-    timeout-minutes: 20
+    # With the patched compiler cached the job takes about 11 minutes. A pull
+    # request that changes the compiler builds it and langserver cold inside
+    # this job, about 17 minutes more, because pull-request runs do not
+    # upload to the cache. 45 minutes covers that with margin and still stops
+    # a hung run long before the 6-hour default.
+    timeout-minutes: 45
     runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@v7
