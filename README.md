@@ -124,7 +124,7 @@ Two standard-library patches carry Nim 2.2.14's corrections, unchanged:
 - `asynchttpserver-chunked-body-bound.patch` from
   [27e7d082db4cf438f601f05c86f7ebc640937067](https://github.com/nim-lang/Nim/commit/27e7d082db4cf438f601f05c86f7ebc640937067)
   ([nim-lang/Nim#26326](https://github.com/nim-lang/Nim/pull/26326), fixing
-  [#26325](https://github.com/nim-lang/Nim/issues/26325); released in v2.2.14
+  [nim-lang/Nim#26325](https://github.com/nim-lang/Nim/issues/26325); released in v2.2.14
   as `aa5816251dad`). Before reading each chunk, the server compares its size
   with what is left of `maxBody`; a chunk that does not fit, or a negative
   size, is answered with `413` and the connection is closed.
@@ -133,10 +133,12 @@ Two standard-library patches carry Nim 2.2.14's corrections, unchanged:
   (STD-009; released in v2.2.14 as `6b6a94ec5748`). A chunk size that does not
   fit into an `int` raises `ProtocolError`, like any other invalid size.
 
-In the 2.2.4 `asynchttpserver.nim` the region the upstream commit changes
-(`parseChunks`) is identical, so the hunks apply with only line offsets; the
-file differs elsewhere. The upstream commits' own test files are not carried:
-`checks.nim-chunked-body` covers both fixes, the negative chunk size included.
+In the 2.2.4 `asynchttpserver.nim` and `httpclient.nim` the regions the
+upstream commits change (the chunked loop in `processRequest`, and
+`parseChunks` in the client) are identical, so the hunks apply with only line
+offsets; the files differ elsewhere. The upstream commits' own test files are
+not carried: `checks.nim-chunked-body` covers both fixes, the negative chunk
+size included.
 
 Effect on users of this `nim`: a server built with it on `std/asynchttpserver`
 answers a chunked request body over its `maxBody` (8 MiB by default) with `413`
@@ -150,10 +152,10 @@ Provenance: the owner commits are recorded in `passthru.chunkedBody` and in the
 check's `provenance.txt`. The same two fixes are carried by the CodeTracer Nim
 fork as cherry-picks (`git cherry-pick -x`, whose trailer names the upstream
 commit); the upstream messages' AI co-author trailer is not carried there, by
-this project's commit policy. The rest of 2.2.14's HTTP work
-(request timeouts, stricter framing) changes behavior and APIs beyond these
-bounds and is not included. Services keep their own, usually smaller, body
-bounds; this one is the default every `asynchttpserver` user gets.
+this project's commit policy. Only these two bounds are carried; other HTTP
+fixes in Nim 2.2.14 are not carried here. Services keep their own, usually
+smaller, body bounds; this one is the default every `asynchttpserver` user
+gets.
 
 Run `nix build .#checks.x86_64-linux.nim-chunked-body` (or the host system).
 It compiles one fixture with both the wrapper and the unwrapped compiler, and
@@ -162,11 +164,11 @@ loopback, one case per process. A chunked body within the limit and
 `Content-Length` bodies at and over the limit keep their behavior. A chunk
 declared far over the limit is refused with `413` before any allocation of
 that size, an unending series of small chunks is refused once it passes the
-limit, and an overflowing response chunk size raises `ProtocolError`. The same
-wrapper over the compiler without the two patches must still show all three
-defects, while its within-limit and `Content-Length` cases pass. The output
-retains the logs, the case matrix and source, patch, library and binary
-provenance.
+limit, a negative chunk size is refused, and an overflowing response chunk size
+raises `ProtocolError`. The same wrapper over the compiler without the two
+patches must still show all four defects, while its within-limit and
+`Content-Length` cases pass. The output retains the logs, the case matrix and
+source, patch, library and binary provenance.
 
 ## Reproducible retained check evidence
 
