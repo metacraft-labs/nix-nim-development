@@ -119,6 +119,10 @@
                     inherit (overlayedPkgs.metacraft-labs) nim nim-unwrapped;
                     baseline = pkgs.nim2;
                   };
+                  nim-chunked-body = overlayedPkgs.callPackage ./packages/nim/check-chunked-body.nix {
+                    inherit (overlayedPkgs.metacraft-labs) nim nim-unwrapped;
+                    baseline = pkgs.nim2;
+                  };
                   nim-artifact-retention =
                     pkgs.runCommand "nim-artifact-retention-check"
                       {

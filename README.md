@@ -109,6 +109,67 @@ Darwin package/check catalogs and rejects missing package checks, including its
 real removed-checks negative control. All exported package builds, including
 the existing langserver build, remain in `checks` alongside the required gates.
 
+## Bounded chunked HTTP bodies (Nim 2.2.14 backport)
+
+Stock 2.2.4 applies `newAsyncHttpServer(maxBody = ...)` only to bodies framed
+by `Content-Length`. A request body sent with `Transfer-Encoding: chunked` is
+read in full before the handler runs, with no limit on a chunk or on the
+total, and each chunk's buffer is allocated at its declared size up front. On
+the client side, `httpclient` accumulates a response chunk size without an
+overflow check, so a size with more hex digits than fit into an `int` wraps
+around and the rest of the body is misframed.
+
+Two standard-library patches carry Nim 2.2.14's corrections, unchanged:
+
+- `asynchttpserver-chunked-body-bound.patch` from
+  [27e7d082db4cf438f601f05c86f7ebc640937067](https://github.com/nim-lang/Nim/commit/27e7d082db4cf438f601f05c86f7ebc640937067)
+  ([nim-lang/Nim#26326](https://github.com/nim-lang/Nim/pull/26326), fixing
+  [nim-lang/Nim#26325](https://github.com/nim-lang/Nim/issues/26325); released in v2.2.14
+  as `aa5816251dad`). Before reading each chunk, the server compares its size
+  with what is left of `maxBody`; a chunk that does not fit, or a negative
+  size, is answered with `413` and the connection is closed.
+- `httpclient-chunk-size-overflow.patch` from
+  [01c617853241756cc55cc15d4383c4c872117594](https://github.com/nim-lang/Nim/commit/01c617853241756cc55cc15d4383c4c872117594)
+  (STD-009; released in v2.2.14 as `6b6a94ec5748`). A chunk size that does not
+  fit into an `int` raises `ProtocolError`, like any other invalid size.
+
+In the 2.2.4 `asynchttpserver.nim` and `httpclient.nim` the regions the
+upstream commits change (the chunked loop in `processRequest`, and
+`parseChunks` in the client) are identical, so the hunks apply with only line
+offsets; the files differ elsewhere. The upstream commits' own test files are
+not carried: `checks.nim-chunked-body` covers both fixes, the negative chunk
+size included.
+
+Effect on users of this `nim`: a server built with it on `std/asynchttpserver`
+answers a chunked request body over its `maxBody` (8 MiB by default) with `413`
+and closes the connection before its handler runs, as it already did for a
+`Content-Length` body; a service that takes larger chunked uploads must pass a
+larger `maxBody`. `std/httpclient` raises `ProtocolError` (an `IOError`, as for
+any other invalid size) on a chunk size of 2^63 or more instead of misreading
+it. Every package built with this `nim` rebuilds.
+
+Provenance: the owner commits are recorded in `passthru.chunkedBody` and in the
+check's `provenance.txt`. The same two fixes are carried by the CodeTracer Nim
+fork as cherry-picks (`git cherry-pick -x`, whose trailer names the upstream
+commit); the upstream messages' AI co-author trailer is not carried there, by
+this project's commit policy. Only these two bounds are carried; other HTTP
+fixes in Nim 2.2.14 are not carried here. Services keep their own, usually
+smaller, body bounds; this one is the default every `asynchttpserver` user
+gets.
+
+Run `nix build .#checks.x86_64-linux.nim-chunked-body` (or the host system).
+It compiles one fixture with both the wrapper and the unwrapped compiler, and
+runs a server with `maxBody = 4096` and its client in one process over
+loopback, one case per process. A chunked body within the limit and
+`Content-Length` bodies at and over the limit keep their behavior. A chunk
+declared far over the limit is refused with `413` before any allocation of
+that size, an unending series of small chunks is refused once it passes the
+limit, a negative chunk size is refused, and an overflowing response chunk size
+raises `ProtocolError`. The same wrapper over the compiler without the two
+patches must still show all four defects, while its within-limit and
+`Content-Length` cases pass. The output retains the logs, the case matrix and
+source, patch, library and binary provenance.
+
 ## Reproducible retained check evidence
 
 The compiler behavior checks retain deterministic, exclusive evidence directories
@@ -136,7 +197,7 @@ its logs name it.
 `nim-artifact-retention` exercises metadata corruption and containment refusals,
 byte preservation, and real C runtime / JS compiler output with the packaged
 compiler. Run `python3 tests/check_artifact_reproducibility.py --output /tmp/nim-check-comparison`
-to build and force-rebuild all four behavior checks on x86_64-linux, retaining
+to build and force-rebuild all five behavior checks on x86_64-linux, retaining
 both logs and requiring Nix's complete output comparison. Use `--system` for a
 different local platform, such as `aarch64-darwin`, or `--check` to select a
 focused check. A successful
