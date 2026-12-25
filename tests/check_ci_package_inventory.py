@@ -19,7 +19,7 @@ def validate(data):
                 or any(checks.get(name) != drv for name, drv in packages.items())
                 or set(checks) != set(packages) | {
                     "nim-ownership", "nim-symbol-owner", "nim-search-paths", "nim-chunked-body",
-                    "nim-artifact-retention",
+                    "nim-http-backport", "nim-artifact-retention",
                 }):
             raise ValueError("Missing or different complete CI derivations for " + system)
         if any(not value.endswith(".drv") for value in checks.values()):

@@ -2,7 +2,7 @@
 # asynchttpserver must hold a chunked request body to `maxBody`, and
 # httpclient must refuse a response chunk size that does not fit in an int.
 # Real compilers, real loopback sockets; nothing is mocked. The baseline is
-# the same compiler without the two standard-library patches: it must still
+# the same compiler without the standard-library patches: it must still
 # show both defects, which shows this check detects them rather than passing
 # vacuously, while its unaffected cases (bodies within the limit, and
 # Content-Length framing) must pass, so the baseline's failures come from the
@@ -23,14 +23,14 @@ for compiler in "$WRAPPED_NIM" "$UNWRAPPED_NIM" "$BASELINE_NIM"; do
 done
 
 cases=(chunked-within-limit content-length-limit oversized-chunk endless-chunks
-       client-chunk-overflow negative-chunk)
+  client-chunk-overflow negative-chunk)
 declare -A fixed=(
   [chunked-within-limit]="chunked-within-limit: PASS status=HTTP/1.1 200 OK"
   [content-length-limit]="content-length-limit: PASS at=HTTP/1.1 200 OK over=HTTP/1.1 413 Request Entity Too Large"
   [oversized-chunk]="oversized-chunk: PASS status=HTTP/1.1 413 Request Entity Too Large heap-growth=<64MiB"
   [endless-chunks]="endless-chunks: PASS status=HTTP/1.1 413 Request Entity Too Large fed=<=8KiB"
   [client-chunk-overflow]="client-chunk-overflow: PASS ProtocolError: Invalid chunk size: 10000000000000005"
-  [negative-chunk]="negative-chunk: PASS status=HTTP/1.1 413 Request Entity Too Large"
+  [negative-chunk]="negative-chunk: PASS status=HTTP/1.1 400 Bad Request"
 )
 # Without the patches: no response to the oversized chunk while its buffer is
 # allocated, every chunk read up to the client's cap, and the overflowing

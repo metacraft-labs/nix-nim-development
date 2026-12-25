@@ -1,0 +1,13 @@
+diff --git a/lib/pure/asynchttpserver.nim b/lib/pure/asynchttpserver.nim
+index b01c24a7eb513..3db4b3611d1a6 100644
+--- a/lib/pure/asynchttpserver.nim
++++ b/lib/pure/asynchttpserver.nim
+@@ -153,7 +153,7 @@ proc parseProtocol(protocol: string): tuple[orig: string, major, minor: int] =
+         protocol)
+   result.orig = protocol
+   i.inc protocol.parseSaturatedNatural(result.major, i)
+-  i.inc # Skip .
++  if i < protocol.len: inc i # Skip .
+   i.inc protocol.parseSaturatedNatural(result.minor, i)
+ 
+ proc sendStatus(client: AsyncSocket, status: string): Future[void] =

@@ -18,9 +18,10 @@
 #                          up to 256 KiB (64x the limit)  -> 413 near the limit
 #   client-chunk-overflow  a response chunk size of 17 hex digits
 #                          -> httpclient raises ProtocolError
-#   negative-chunk         a chunk size of FFFFFFFFFFFFFFFF, which the server
-#                          parses as -1 -> 413, the handler never called (an
-#                          unbounded server's read of -1 bytes fails instead)
+#   negative-chunk         a chunk size of FFFFFFFFFFFFFFFF, which does not fit
+#                          in an int -> 400, the handler never called (stock
+#                          2.2.4 parses it as -1, and its read of -1 bytes
+#                          fails instead)
 import std/[asyncdispatch, asynchttpserver, asyncnet, httpclient, os, strutils]
 
 const
@@ -111,7 +112,7 @@ proc negativeChunk() {.async.} =
   await s.client.send(head("Transfer-Encoding: chunked") & "FFFFFFFFFFFFFFFF\r\n")
   let status = await statusOf(s.client.recvLine())
   s.close()
-  report("negative-chunk", status.startsWith("HTTP/1.1 413") and not s.handled[],
+  report("negative-chunk", status.startsWith("HTTP/1.1 400") and not s.handled[],
     "status=" & (if status == "": "<none within " & $WaitMs & " ms>" else: status.strip))
 
 proc endlessChunks() {.async.} =

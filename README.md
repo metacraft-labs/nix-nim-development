@@ -126,8 +126,10 @@ Two standard-library patches carry Nim 2.2.14's corrections, unchanged:
   ([nim-lang/Nim#26326](https://github.com/nim-lang/Nim/pull/26326), fixing
   [nim-lang/Nim#26325](https://github.com/nim-lang/Nim/issues/26325); released in v2.2.14
   as `aa5816251dad`). Before reading each chunk, the server compares its size
-  with what is left of `maxBody`; a chunk that does not fit, or a negative
-  size, is answered with `413` and the connection is closed.
+  with what is left of `maxBody`; a chunk that does not fit is answered with
+  `413` and the connection is closed. A size too large for an `int`, which this
+  patch alone would answer with `413` as a negative number, gets `400` with the
+  [later corrections](#later-http-corrections-nim-22-and-devel-backport).
 - `httpclient-chunk-size-overflow.patch` from
   [01c617853241756cc55cc15d4383c4c872117594](https://github.com/nim-lang/Nim/commit/01c617853241756cc55cc15d4383c4c872117594)
   (STD-009; released in v2.2.14 as `6b6a94ec5748`). A chunk size that does not
@@ -152,8 +154,7 @@ Provenance: the owner commits are recorded in `passthru.chunkedBody` and in the
 check's `provenance.txt`. The same two fixes are carried by the CodeTracer Nim
 fork as cherry-picks (`git cherry-pick -x`, whose trailer names the upstream
 commit); the upstream messages' AI co-author trailer is not carried there, by
-this project's commit policy. Only these two bounds are carried; other HTTP
-fixes in Nim 2.2.14 are not carried here. Services keep their own, usually
+this project's commit policy. Services keep their own, usually
 smaller, body bounds; this one is the default every `asynchttpserver` user
 gets.
 
@@ -164,11 +165,61 @@ loopback, one case per process. A chunked body within the limit and
 `Content-Length` bodies at and over the limit keep their behavior. A chunk
 declared far over the limit is refused with `413` before any allocation of
 that size, an unending series of small chunks is refused once it passes the
-limit, a negative chunk size is refused, and an overflowing response chunk size
-raises `ProtocolError`. The same wrapper over the compiler without the two
-patches must still show all four defects, while its within-limit and
+limit, a chunk size too large for an `int` is refused, and an overflowing response chunk size
+raises `ProtocolError`. The same wrapper over the compiler without the
+standard-library patches must still show all four defects, while its within-limit and
 `Content-Length` cases pass. The output retains the logs, the case matrix and
 source, patch, library and binary provenance.
+
+## Later HTTP corrections (Nim 2.2 and devel backport)
+
+Ten more patches in `packages/nim/http-backport` carry upstream's later
+corrections of `std/asynchttpserver` and `std/httpclient`. Each file holds the
+library hunks of one commit, and they apply in the order of their numbers.
+Patches 01 to 08 are from the 2.2 branch, 09 and 10 from devel. Patch 10 is
+adapted to 2.2.4 by a space at the end of a comment line that it removes; the
+others are unchanged.
+
+This is a selection. Later upstream changes to TLS connections, informational
+responses and folded header values are not carried.
+
+| Patch | Upstream commit                                                                                 | What changes                                                                                                                                               |
+| ----- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01    | [`3bef7fe920`](https://github.com/nim-lang/Nim/commit/3bef7fe920fb3e893ec1c5d3cfa75bca65c423be) | Server: a protocol without a minor version (`HTTP/1`) no longer ends the process with an `IndexDefect`.                                                    |
+| 02    | [`b0309bec77`](https://github.com/nim-lang/Nim/commit/b0309bec77fabdd2d92d9f0850b7c2e083cc3b25) | Server: `newAsyncHttpServer` takes `readTimeout`, in milliseconds. The default, 0, waits without a limit, as before. Patches 03 and 04 build on this one.  |
+| 03    | [`01a8929925`](https://github.com/nim-lang/Nim/commit/01a8929925a02f8d52fd974feeec22096fae845a) | Server: chunked bodies are read for every method, with extensions and trailers. An error that leaves unread bytes closes the connection.                   |
+| 04    | [`74d62c7cc5`](https://github.com/nim-lang/Nim/commit/74d62c7cc545e80e2213ac77f18d10f2d9078f20) | Server: a request whose body length is ambiguous gets `400`, one with a transfer coding other than `chunked` gets `501`, and the connection closes.        |
+| 05    | [`c1d5e19833`](https://github.com/nim-lang/Nim/commit/c1d5e1983352f37b177cb8d1047ccdf75107d92a) | Client: after a redirect to another scheme, host or port, `Authorization`, `Cookie` and a `Host` set by the caller are not sent. Other headers are.        |
+| 06    | [`59850c2034`](https://github.com/nim-lang/Nim/commit/59850c2034019651170df9a36f52c25082975a62) | Client: CR, LF or NUL in the request target or in a header raises `ValueError`.                                                                            |
+| 07    | [`e04c677f76`](https://github.com/nim-lang/Nim/commit/e04c677f7601b14612f1be96f1e67444cf45ec65) | Client: a header name that is not an RFC 9110 token raises `ValueError`.                                                                                   |
+| 08    | [`8e188200e3`](https://github.com/nim-lang/Nim/commit/8e188200e37073caac80ff97b4263715bbf3e065) | Client: `newHttpClient` and `newAsyncHttpClient` take `maxBodySize`. The default, -1, sets no limit, as before.                                            |
+| 09    | [`d211b49470`](https://github.com/nim-lang/Nim/commit/d211b49470e1d3d821b393222c57c07df2f97a5f) | Client: patch 05 also covers title-case headers and keys written directly to `headers.table`.                                                              |
+| 10    | [`124308317e`](https://github.com/nim-lang/Nim/commit/124308317e9efc0552019f3b5f2be84bff232343) | Client: the `Content-Type` and `Content-Length` of a multipart body are sent with that body only, not with the client's next requests or after a redirect. |
+
+What programs built with this `nim` may notice:
+
+- **Server, headers.** Repeated header fields are combined; a program that
+  reads one as a single string gets the first value. More than one `Host`
+  header, or a header line without a valid name directly before its colon, gets
+  `400`.
+- **Server, errors.** After `400` for a bad request line, `Content-Length` or
+  chunk, the connection closes, where it used to wait for the next request.
+- **Client, redirects.** A subdomain, another port, or a change from `https` to
+  `http` now counts as another origin. A 301, 302 or 303 redirect no longer
+  sends a multipart body again.
+- **Client, headers.** With `titleCase = true`, the headers that `httpclient`
+  adds itself are sent in title case too.
+
+`readTimeout` and `maxBodySize` protect only programs that set them.
+
+Run `nix build .#checks.x86_64-linux.nim-http-backport` (or the host system). It
+runs the tests of the upstream commits, with longer time limits in the read
+timeout test, and one of our own for patch 01, which has none upstream. Each
+test runs with the wrapped compiler, with the wrapped compiler and `--mm:refc`, and
+with the unwrapped one and `--mm:arc`. Each must also fail over the same library
+without these patches, for the expected reason. Patches 04, 07, 09 and 10 are
+also taken out one at a time, and their test must fail then too. For patches 02
+and 08 the expected failure is the missing parameter.
 
 ## Reproducible retained check evidence
 
@@ -197,7 +248,7 @@ its logs name it.
 `nim-artifact-retention` exercises metadata corruption and containment refusals,
 byte preservation, and real C runtime / JS compiler output with the packaged
 compiler. Run `python3 tests/check_artifact_reproducibility.py --output /tmp/nim-check-comparison`
-to build and force-rebuild all five behavior checks on x86_64-linux, retaining
+to build and force-rebuild all six behavior checks on x86_64-linux, retaining
 both logs and requiring Nix's complete output comparison. Use `--system` for a
 different local platform, such as `aarch64-darwin`, or `--check` to select a
 focused check. A successful

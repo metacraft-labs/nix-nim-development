@@ -123,6 +123,9 @@
                     inherit (overlayedPkgs.metacraft-labs) nim nim-unwrapped;
                     baseline = pkgs.nim2;
                   };
+                  nim-http-backport = overlayedPkgs.callPackage ./packages/nim/check-http-backport.nix {
+                    inherit (overlayedPkgs.metacraft-labs) nim nim-unwrapped;
+                  };
                   nim-artifact-retention =
                     pkgs.runCommand "nim-artifact-retention-check"
                       {

@@ -8,7 +8,7 @@
   baseline,
 }:
 let
-  # The same wrapper over the compiler without the two standard-library patches.
+  # The same wrapper over the compiler without the standard-library patches.
   beforeFix = baseline.override {
     nim-unwrapped-2_2 = nim-unwrapped.chunkedBody.beforeFix;
   };
