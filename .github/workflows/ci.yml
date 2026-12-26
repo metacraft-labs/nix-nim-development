@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: metacraft-labs/devops-modules/.github/workflows/reusable-lint.yml@dev
     secrets:
       NIX_GITHUB_TOKEN: ${{ secrets.NIX_GITHUB_TOKEN }}
@@ -32,6 +33,7 @@ jobs:
   # this test notices. It runs in the dev shell, which provides runquota and
   # runquotad; the test exits 2 without them, and that fails the job.
   runquota-bridge:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # With the patched compiler cached the job takes about 11 minutes. A pull
     # request that changes the compiler builds it and langserver cold inside
     # this job, about 17 minutes more, because pull-request runs do not
@@ -69,6 +71,7 @@ jobs:
         run: nix develop -i -k HOME -k USER -k TERM -c tests/test_runquota_bridge.sh --mutate
 
   ci:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: metacraft-labs/devops-modules/.github/workflows/reusable-flake-checks-ci-matrix.yml@dev
     secrets:
       NIX_GITHUB_TOKEN: ${{ secrets.NIX_GITHUB_TOKEN || secrets.GH_READ_METACRAFT_PRIVATE_REPOS || github.token }}
